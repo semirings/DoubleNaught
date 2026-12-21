@@ -19,6 +19,7 @@ Three families of input:
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Optional
 import glob
@@ -40,6 +41,15 @@ from .save_file import (
     _table_to_aa,
     _wide_table_to_aa,
 )
+
+_log = logging.getLogger("double_touch.load_file")
+
+# A folder holding any of these is a codebase, so a stray .parquet in it must not
+# replace the per-file listing that Function Extraction reads.
+SOURCE_SUFFIXES = {
+    ".jl", ".py", ".dart", ".rs", ".c", ".h", ".cpp", ".js", ".ts", ".go",
+    ".java", ".swift",
+}
 
 # Directory names skipped outright, on top of every dotted directory (.git, etc.)
 SKIP_DIRS = {"deps", "node_modules", "target", ".git"}
@@ -153,6 +163,28 @@ def load_file(file_path: str, schema_mode: str = "auto") -> tuple[Optional[Assoc
                 temp_dir.cleanup()
             raise FileNotFoundError(f"File not found: {file_path}")
         files = [resolved_path]
+
+    # A folder (or glob) of saved AAs, with no source code beside them, is one AA.
+    if (
+        (len(files) > 1 or resolved_path.is_dir())
+        and _SCHEMA_MODE_ALIASES.get(schema_mode, schema_mode) != "raw_table"
+        and not any(f.suffix.lower() in SOURCE_SUFFIXES for f in files)
+    ):
+        merged = _merge_parquet_aas(
+            files,
+            # A download is unpacked to a temp dir; name its rows by the URL.
+            uri_for=(
+                (lambda f: f"{file_path}/{f.relative_to(resolved_path).as_posix()}")
+                if temp_dir and resolved_path.is_dir()
+                else (lambda f: file_path)
+                if temp_dir
+                else (lambda f: f.absolute().as_uri())
+            ),
+        )
+        if merged is not None:
+            if temp_dir:
+                temp_dir.cleanup()
+            return merged
 
     # 3. Handle Multi-File AA Construction
     # If there is more than 1 file, or if the single target was expanded from a directory
@@ -451,6 +483,49 @@ def _load_image(path: Path, schema_mode: str) -> tuple[Optional[AssocArray], Opt
         _build_assoc_array(rows, cols, vals),
         raw,
     )
+
+
+def _merge_parquet_aas(files, *, uri_for) -> Optional[tuple[AssocArray, dict]]:
+    """Merge every AA-shaped .parquet in [files] into one AA.
+
+    Row keys become ``<file URI>#<row key>``, so rows from different files cannot
+    collide. Other files are skipped and logged. Returns None when no file is a
+    parquet AA, leaving the caller's per-file listing in charge.
+
+    The triples are only relabelled and gathered here. This runs on a worker
+    thread, where calling Julia deadlocks, so the ``/load`` route builds the
+    D4M.jl ``Assoc`` afterwards; ``{"merged_parquet": True}`` asks it to.
+    """
+    rows: list[str] = []
+    cols: list[str] = []
+    vals: list = []
+    skipped: list[str] = []
+
+    for path in files:
+        aa = None
+        if path.suffix.lower() == ".parquet":
+            try:
+                aa, _ = load_parquet_with_auto_detect(str(path))
+            except (pa.ArrowException, KeyError, ValueError) as exc:
+                _log.warning("could not read %s: %s", path, exc)
+        if aa is None:
+            skipped.append(path.name)
+            continue
+        uri = uri_for(path)
+        for row, col, val in zip(aa.rows, aa.cols, aa.vals):
+            # An empty value is an absent cell, and D4M.jl cannot store one.
+            if val is None or val == "":
+                continue
+            rows.append(f"{uri}#{row}")
+            cols.append(col)
+            vals.append(val)
+
+    if not rows:
+        return None
+    if skipped:
+        _log.warning("not parquet AAs, skipped: %s", ", ".join(skipped))
+
+    return AssocArray(rows=rows, cols=cols, vals=vals), {"merged_parquet": True}
 
 
 def _load_parquet(path: Path, schema_mode: str) -> tuple[Optional[AssocArray], Optional[dict]]:

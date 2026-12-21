@@ -16,8 +16,16 @@
 class BackendConfig {
   const BackendConfig._();
 
-  static const String baseUrl = String.fromEnvironment(
-    'DN_BACKEND_URL',
-    defaultValue: 'http://127.0.0.1:8400',
-  );
+  /// True in a web build served by the backend itself (`backend/.../web_app.py`).
+  /// The page's own origin *is* the backend, so requests carry no host or port
+  /// (`/health`, not `http://127.0.0.1:8400/health`), which is what lets the same
+  /// build work from an iPad over a VPN. Build with `--dart-define=DN_SAME_ORIGIN=true`.
+  static const bool sameOrigin = bool.fromEnvironment('DN_SAME_ORIGIN');
+
+  static const String baseUrl = sameOrigin
+      ? ''
+      : String.fromEnvironment(
+          'DN_BACKEND_URL',
+          defaultValue: 'http://127.0.0.1:8400',
+        );
 }

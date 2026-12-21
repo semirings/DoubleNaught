@@ -74,3 +74,27 @@ with no caption and are skipped (panel captions are not improved today).
 - `ontologies/dn_prompt_ontology.yaml` -> `storage/ontologies/dn_prompt_ontology.parquet` (117 triples): Core + DN layer. Prior YAML kept as `dn_prompt_ontology.pre-split.yaml`. Old `DN_Prompt_Ontology.parquet` left in place, unused by the new files.
 - Checked in Python only (a port of validate_entity's logic), NOT with OntologyAnvil/Julia: run the engine on the Mac before relying on these.
 - Nothing yet maps a prompt's headings to slots; the prompt editor is not started. See DECISIONS.md.
+
+## JSONL Formatter, ChatML mode (2026-12-08)
+- Reads `raw_code` + `better_docstring`. If the input has no `better_docstring` column at all, it reads the source `docstring` instead (no LLM needed).
+- Needs a code index: wire Load File -> Function Extraction -> JSONL Formatter.
+- The assistant turn is the docstring alone, with surrounding triple quotes stripped. The system prompt asks for a signature line and a concise description.
+- Unverified: not run on the Mac with Julia/D4M or from the canvas.
+
+## Load File: folder of parquet AAs (2026-12-08)
+- A folder (or glob) with parquet AAs and no source-code files loads as one AA. Row keys are `<file URI>#<row key>`. Non-parquet files are skipped and logged.
+- A folder containing source code, or `raw_table` mode, keeps the previous behaviour.
+- Unverified: tested with a stand-in for D4M.jl, not with Julia or from the canvas.
+
+## LLM Documenter prompt (2026-12-10)
+- Code only: the existing `docstring` column is no longer included in the prompt. Optional Prompt-node hint still appended.
+- Unverified: not run against a live model from the canvas.
+
+## Node docs (2026-12-21)
+- `frontend/docs/nodes/<node type>.md` is a node's documentation; a "?" in its title bar
+  opens it (only if the file exists). Only `model_classifier.md` exists so far.
+- Model Classifier, from its source and `backend/src/double_touch/classify.py`: runs
+  itself ~400 ms after inputs change; per-chunk text truncated to 10,000 chars; falls back
+  to a word-overlap stub if torch/transformers or the model are unavailable.
+- Unverified: none of this was compiled or run from the canvas.
+

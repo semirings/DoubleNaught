@@ -12,8 +12,8 @@ import 'aa_file.dart';
 /// contract and the on-the-wire contract are identical.
 ///
 /// Mirrors [ModelCatalogStore]'s shape; the file already lives in canonical
-/// rcvs form, so loading is a straight [AaFile] read. Uses `dart:io` (via
-/// [AaFile]), so this is desktop/mobile only.
+/// rcvs form, so loading is a straight [AaFile] read (the disk on desktop, the
+/// backend's `/store` endpoint on web).
 class CategoryStore {
   /// Row-key prefix that marks a category row in the AA.
   static const String rowPrefix = 'cat:';

@@ -338,7 +338,7 @@ class _WorkflowPageState extends State<WorkflowPage>
         // Two inputs: `trigger` (AA, idx 0) and `urlIn` (String, idx 1).
         return const [0, 1];
       case 'model_classifier':
-        // Three inputs: `documentsIn` (AA, idx 0), `modelIn` (String, idx 1),
+        // Three inputs: `documentsIn` (AA, idx 0), `modelIn` (AA, idx 1),
         // `categoryIn` (AA, idx 2).
         return const [0, 1, 2];
       case 'save_file':
@@ -1493,6 +1493,18 @@ class _WorkflowPageState extends State<WorkflowPage>
       ..sort((a, b) => a.x.compareTo(b.x));
     final primary = toMerge.first;
 
+    // Scripts in different languages (Julia and S) cannot be joined into one.
+    final languages = {
+      for (final n in toMerge) _nodeParams[n.id]?['language'] ?? 'julia',
+    };
+    if (languages.length > 1) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+        content: Text('Cannot merge D4M nodes written in different languages '
+            '(Julia and S). Switch them to the same language first.'),
+      ));
+      return;
+    }
+
     // Combine scripts: join with a newline, skipping empty scripts.
     final primaryParams =
         Map<String, String>.from(_nodeParams[primary.id] ?? {});
@@ -1707,7 +1719,7 @@ class _WorkflowPageState extends State<WorkflowPage>
           'Saved "$name" — ${_nodes.length} node(s), '
           '${_edges.length} edge(s)';
     } catch (e) {
-      // WorkflowStore uses dart:io, which is unavailable on web.
+      // Disk or backend error from the WorkflowStore; shown to the user as-is.
       message = 'Save failed: $e';
     }
     await _refreshSavedWorkflows();
@@ -2468,10 +2480,11 @@ class _WorkflowPageState extends State<WorkflowPage>
           inputConnected: _hasIncomingEdgeAt(node.id, 0),
           onTextConnect: (source) => _connectAt(source, node.id, 0),
           onInputPort: (port) => _registerAaInput(node.id, 0, port),
-          // `modelIn` String input (idx 1) — e.g. from URL Source / Load Model.
+          // `modelIn` AA input (idx 1) — a Load Model row; its `pathOrUrl` is the
+          // local path, so the classifier never downloads.
           modelConnected: _hasIncomingEdgeAt(node.id, 1),
           onModelConnect: (source) => _connectAt(source, node.id, 1),
-          modelInput: _locationInputForAt(node.id, 1),
+          onModelPort: (port) => _registerAaInput(node.id, 1, port),
           // `categoryIn` AA input (idx 2) — e.g. from a Categories node.
           categoryConnected: _hasIncomingEdgeAt(node.id, 2),
           onCategoryConnect: (source) => _connectAt(source, node.id, 2),

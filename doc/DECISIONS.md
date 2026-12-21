@@ -4,6 +4,20 @@ Newest first. One entry per decision. Status: designed | implemented | abandoned
 Add an entry in the same change as the work. Say "verified in code" only if
 you read it.
 
+## 2026-12-21 — Node docs: one Markdown file per node, opened by a "?" in the title bar
+Status: implemented for Model Classifier only; Flutter code written but NOT compiled or run (no Flutter in the session).
+Decision: a node's documentation lives in `frontend/docs/nodes/<node type>.md`, bundled
+via `pubspec.yaml`. The node card's title bar shows a "?" that opens it, only when the
+file exists (`NodeDocs.exists`, `lib/widgets/nodes/base/node_docs.dart`); path is by
+convention (`NodeDocs.assetFor(node.type)`), so there is no registry field. The Dart
+doc comment shrinks to a summary line plus a pointer, so there is one copy.
+Found while writing it: the old `ModelClassifierNode` comment named ports `aaIn` /
+`classifiedAaOut`; the code's real labels are `documentsIn` / `classificationScores`.
+The doc uses the code's labels. Other nodes' comments may be stale the same way.
+Not done: docs for the other nodes (`test/docs/node_docs_test.dart` prints which are
+missing); a "?" tap over the canvas's translucent title-bar drag layer is expected to
+work (the layer handles only pans) but was not tried. Tests written, not run.
+
 ## 2026-11-02 — Preview drift: tables, not "first image"
 Status: implemented; Flutter tests written but NOT run (no Flutter in the session).
 Cause: `PreviewNode._buildContent` (commit 8acedf0, 2026-10-27) turned any AA with
@@ -84,3 +98,26 @@ only. Creature added after auditing 88 `mccay` captions (~10% were animals).
 - Compiler now resolves local `imports` and emits enum `rule` annotations under `--extras`.
 - Prose `rule`s are not enforced. Conditional rules (e.g. training Diagnose must include `[cloud_train]` lines) need a `guard|` checker in OntologyAnvil; not built.
 - Prompt editor: separate Flutter app in the DN repo, using the DN backend for validation; not started.
+
+## 2026-12-08 Code-documentation SLM: no LLM required
+- Goal: a trained SLM documents code without an LLM at run time. First training data comes from human-written docstrings.
+- Done: JSONL Formatter ChatML mode falls back to `docstring` when there is no `better_docstring` column.
+- Open: train on the docstring only (drop the code from the assistant turn); revise the system prompt's `jldoctest` request.
+
+## 2026-12-08 Ports carry one AA; merge with a row-key namespace
+- Collections of AAs on a port were rejected: they break closure.
+- Load File merges a folder of parquet AAs, namespacing rows by file URI.
+- Open: Function Extraction invents `source_0.jl` when `file_path` is missing; carry the real path through.
+
+## 2026-12-08 Fix: Load File hung on a parquet folder
+- Cause: D4M.jl was called from a threadpool worker, which deadlocks. The `/load` route now builds the merged AA on its own thread; `load_file` never calls Julia.
+- Unverified with real Julia.
+
+## 2026-12-08 ChatML training target is the bare docstring
+- Closes the open item above: no code and no triple quotes in the assistant turn; no `jldoctest` request in the system prompt.
+- Open: dedupe and `train.jsonl` / `valid.jsonl` split by source file. The saved parquet `better_docstring` values still carry quotes, which `patch_docstrings.jl` would escape.
+
+## 2026-12-10 Documenter prompt is code-only
+- LLM Documenter never shows an existing docstring to the model, and no longer says "Julia". The LLM and the future SLM get the same input; original docstrings are only training targets and benchmark references.
+- Existing docstrings are to be left untouched when patching (not yet implemented in the patch step).
+- Few-shot house-style examples from a repo's own docstrings: possible later, not built.

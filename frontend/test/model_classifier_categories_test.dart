@@ -1,15 +1,19 @@
-import 'dart:async';
-
 import 'package:aa_preview_table/aa_preview_table.dart';
 import 'package:double_vision/models/workflow.dart';
 import 'package:double_vision/services/category_store.dart';
 import 'package:double_vision/services/classify_api.dart';
 import 'package:double_vision/services/infobus/input_port.dart';
 import 'package:double_vision/services/infobus/output_port.dart';
-import 'package:double_vision/services/model_catalog_store.dart';
 import 'package:double_vision/widgets/nodes/implementations/model_classifier_node.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+/// What Load Model emits once it has resolved a model: `pathOrUrl` is local.
+const _modelRow = AaPayload(
+  rows: ['model:name', 'model:name', 'model:name', 'model:name'],
+  cols: ['displayName', 'sourceType', 'pathOrUrl', 'format'],
+  vals: ['org/name', 'huggingface', '/hub/org--name', 'safetensors'],
+);
 
 /// The categories AA in the **dense** shape of storage/categories/categories.json
 /// (rows/cols are the axes; vals is a flattened rows×cols matrix).
@@ -48,9 +52,12 @@ const _expectedLabels = [
 /// Captures the last `/classify` call so the test can assert what the node sent
 /// (in particular, the categories AA) without touching the network.
 class _CapturingClassifyApi extends ClassifyApi {
-  const _CapturingClassifyApi(this._sink);
+  const _CapturingClassifyApi(this._sink, [this._models]);
 
   final List<AaPayload?> _sink;
+
+  /// `model|sourceType` of each call, when a test wants to see what was sent.
+  final List<String>? _models;
 
   @override
   Future<AaPayload> classify({
@@ -62,6 +69,7 @@ class _CapturingClassifyApi extends ClassifyApi {
     String task = 'zero-shot-classification',
   }) async {
     _sink.add(categories);
+    _models?.add('$model|$sourceType');
     return const AaPayload(
       rows: ['document'],
       cols: ['grandiloquent rhetorical speech'],
@@ -95,7 +103,9 @@ void main() {
     'categoryIn supplies the classifier labels and rides along to /classify',
     (tester) async {
       final capturedCategories = <AaPayload?>[];
+      final sentModels = <String>[];
       late InputPort documentsIn;
+      late InputPort modelIn;
       late InputPort categoryIn;
 
       await tester.pumpWidget(
@@ -108,20 +118,22 @@ void main() {
                 x: 0,
                 y: 0,
               ),
-              // Empty catalog (absent file) so the load is hermetic; the model
-              // comes from modelIn instead.
-              store: ModelCatalogStore(
-                overridePath: '/tmp/dv_nonexistent_models.json',
-              ),
-              api: _CapturingClassifyApi(capturedCategories),
-              modelInput: Stream<String>.value('org/test-model'),
+              api: _CapturingClassifyApi(capturedCategories, sentModels),
               onInputPort: (p) => documentsIn = p,
+              onModelPort: (p) => modelIn = p,
               onCategoryPort: (p) => categoryIn = p,
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
+
+      // The model comes from a Load Model row, as it would over the wire.
+      final modelOut = OutputPort('model');
+      modelIn.connect(modelOut);
+      modelOut.emit(_modelRow);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Model: org/name · safetensors'), findsOneWidget);
 
       // Before categories arrive, the node prompts for categoryIn.
       expect(
@@ -164,8 +176,13 @@ void main() {
       expect(capturedCategories.last, isNotNull);
       expect(CategoryStore.labelsOf(capturedCategories.last!), _expectedLabels);
 
+      // The model sent is the local path Load Model resolved, typed `local`, so
+      // the backend loads from disk and downloads nothing.
+      expect(sentModels.last, '/hub/org--name|local');
+
       categoryOut.dispose();
       textOut.dispose();
+      modelOut.dispose();
     },
   );
 
@@ -185,10 +202,6 @@ void main() {
                 x: 0,
                 y: 0,
               ),
-              store: ModelCatalogStore(
-                overridePath: '/tmp/dv_nonexistent_models.json',
-              ),
-              modelInput: Stream<String>.value('org/test-model'),
               onInputPort: (p) => documentsIn = p,
               onCategoryPort: (p) => categoryIn = p,
             ),
@@ -226,4 +239,67 @@ void main() {
       modelOut.dispose();
     },
   );
+
+  testWidgets('without a model on modelIn it asks for Load Model and will not run',
+      (tester) async {
+    late InputPort documentsIn;
+    late InputPort categoryIn;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ModelClassifierNode(
+            node: const WorkflowNode(id: 1, type: 'model_classifier'),
+            onInputPort: (p) => documentsIn = p,
+            onCategoryPort: (p) => categoryIn = p,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final cats = OutputPort('c');
+    categoryIn.connect(cats);
+    cats.emit(_categoriesAa);
+    final docs = OutputPort('d');
+    documentsIn.connect(docs);
+    docs.emit(const AaPayload(rows: ['d'], cols: ['text'], vals: ['hello']));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Connect modelIn'), findsOneWidget);
+    expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(
+      tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Classify'))
+          .onPressed,
+      isNull,
+    );
+    cats.dispose();
+    docs.dispose();
+  });
+
+  testWidgets('a model row with no local path says to run Load Model first',
+      (tester) async {
+    late InputPort modelIn;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ModelClassifierNode(
+            node: const WorkflowNode(id: 1, type: 'model_classifier'),
+            onModelPort: (p) => modelIn = p,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final out = OutputPort('m');
+    modelIn.connect(out);
+    out.emit(const AaPayload(
+      rows: ['model:x', 'model:x'],
+      cols: ['displayName', 'pathOrUrl'],
+      vals: ['org/x', ''],
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Press Execute on Load Model'), findsOneWidget);
+    out.dispose();
+  });
 }

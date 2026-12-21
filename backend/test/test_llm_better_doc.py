@@ -83,13 +83,14 @@ def test_build_prompts_skips_rows_with_no_code():
     assert [p["rowKey"] for p in prompts] == ["def0"]
 
 
-def test_build_prompts_includes_an_existing_docstring_when_present():
+def test_build_prompts_never_shows_an_existing_docstring():
     aa = _index([
         {"symbol_name": "f", "raw_code": "f(x) = x", "docstring": "Old doc."},
     ])
     prompt = build_prompts(aa)[0]["prompt"]
-    assert "Old doc." in prompt
-    assert "Existing docstring" in prompt
+    assert "Old doc." not in prompt
+    assert "Existing docstring" not in prompt
+    assert "f(x) = x" in prompt
 
 
 def test_build_prompts_hint_is_additive_not_a_replacement():

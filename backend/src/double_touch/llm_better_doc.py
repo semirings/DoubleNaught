@@ -48,23 +48,25 @@ def _group_rows(ast_index: AssocArray) -> dict[str, dict[str, str]]:
     return rows_by_key
 
 
-def _build_prompt(symbol: str, code: str, existing_doc: str, hint: str = "") -> str:
+def _build_prompt(symbol: str, code: str, hint: str = "") -> str:
     """Build a prompt for the LLM to generate documentation.
 
     *hint* is additive, never a replacement: it comes from an optional
     connected Prompt node and adds a style/instruction nudge (e.g. "explain
     for a junior developer"), but the function's own code always stays in
     the prompt — dropping code context would defeat the point of this node.
+
+    The prompt carries code only. An existing docstring is deliberately never
+    shown: the documenter must write from the code alone, as the trained SLM
+    will, and an existing docstring would otherwise be the answer to copy.
     """
     prompt = (
         f"Generate a concise, technical docstring for the following "
-        f"Julia function:\n\n"
+        f"function:\n\n"
     )
     if symbol.strip():
         prompt += f"Symbol: {symbol}\n"
     prompt += f"Code:\n{code}\n"
-    if existing_doc.strip():
-        prompt += f"\nExisting docstring:\n{existing_doc}\n"
     if hint.strip():
         prompt += f"\nAdditional instructions: {hint.strip()}\n"
     prompt += (
@@ -100,11 +102,10 @@ def build_prompts(
             continue
 
         symbol = row_data.get("symbol", "")
-        existing_doc = row_data.get("docstring", "").strip()
         prompts.append({
             "rowKey": row_key,
             "symbol": symbol,
-            "prompt": _build_prompt(symbol, code, existing_doc, prompt_hint),
+            "prompt": _build_prompt(symbol, code, prompt_hint),
         })
     return prompts
 

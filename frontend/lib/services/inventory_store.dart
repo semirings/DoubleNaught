@@ -9,7 +9,8 @@ import 'inventory_api.dart' show InventoryEntry, InventoryFields;
 /// [StorageService]). A missing or unreadable file is treated as an empty
 /// catalog rather than an error, so the node starts clean on first run.
 ///
-/// Note `dart:io` makes this desktop/mobile only.
+/// Storage goes through [AaFile] and its `FileStore`: the disk on macOS, the
+/// backend's `/store` endpoint in a browser.
 class InventoryStore {
   /// AA-at-rest storage for the catalog (`storage/inventory.json`). See [AaFile]
   /// for path resolution (DN_STORAGE_DIR) and the un-sandboxed-write requirement.

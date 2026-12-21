@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import 'package:aa_preview_table/aa_preview_table.dart';
+import 'package:speakeasy/speakeasy.dart' as sp;
 import '../../../models/workflow.dart';
 import '../../focus_panel.dart' show FocusContent;
 import '../../../services/d4m_api.dart';
@@ -122,6 +123,14 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
 
   late final TextEditingController _scriptCtrl;
   late final TextEditingController _outSymCtrl;
+
+  /// What the script box holds: [kLangJulia] (native D4M.jl) or [kLangSpeakeasy]
+  /// (S, compiled to Julia just before it is sent). Saved as the `language`
+  /// param; a workflow saved before it existed has none and is Julia.
+  String _language = kLangJulia;
+  static const String kLangJulia = 'julia';
+  static const String kLangSpeakeasy = 'speakeasy';
+  bool get _isS => _language == kLangSpeakeasy;
   final Map<int, TextEditingController> _nameCtrl = {};
 
   late final FocusNode _scriptFocusNode;
@@ -136,6 +145,10 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
   /// without the guard, restoring `script` from `initialParams` would throw
   /// the Focus Panel open on load — see `PromptNodeWidget`'s identical guard.
   bool _editorMounted = false;
+
+  /// The Julia the last S run compiled to and the variable it read the result
+  /// from, shown under the script box so what S sent is never a guess.
+  String? _compiledJulia;
 
   D4mExecResult? _lastExec;
   String? _outputHandleId;
@@ -184,6 +197,7 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
         ),
     ];
 
+    _language = p['language'] == kLangSpeakeasy ? kLangSpeakeasy : kLangJulia;
     _scriptCtrl = TextEditingController(text: p['script'] ?? '');
     _outSymCtrl = TextEditingController(text: p['outputSymbol'] ?? 'out');
 
@@ -444,6 +458,7 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
       // `ast_extract` warns breaks D4M.jl's own `find()`.
       'scriptPortIdx': '${_ports.indexWhere((p) => p.isScript)}',
       'script': _scriptCtrl.text,
+      'language': _language,
       'outputSymbol': _outSymCtrl.text,
     });
   }
@@ -520,6 +535,16 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
         owns ? D4mApi(baseUrl: widget.api.baseUrl, client: client) : widget.api;
 
     try {
+      // An S script is compiled first, so a mistake in it (an unknown array, a
+      // misspelt word) is reported before anything is sent to the backend.
+      final program = await _program();
+      if (gen != _execGen) return; // cancelled — state is already idle
+      if (mounted) {
+        setState(() => _compiledJulia = _isS
+            ? '${program.script}\n# result: ${program.outputSymbol}'
+            : null);
+      }
+
       // Ingest each port's AA that has data. The script port is skipped: what
       // arrived there is already in the editor, and binding it as a variable
       // too would hand Julia the source of its own script.
@@ -537,11 +562,8 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
 
       final execResult = await api.exec(
         inputs: inputHandles,
-        // Transform script to use safe Julia variable names (e.g., "in" → "_in")
-        script: _transformScriptForReservedWords(_scriptCtrl.text.trim()),
-        outputSymbol: _outSymCtrl.text.trim().isEmpty
-            ? 'out'
-            : _outSymCtrl.text.trim(),
+        script: program.script,
+        outputSymbol: program.outputSymbol,
       );
       if (gen != _execGen || !mounted) return;
       _lastExec = execResult;
@@ -567,6 +589,39 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
       if (gen == _execGen) _execClient = null;
       if (owns) client.close();
     }
+  }
+
+  /// The Julia to send and the variable to read the result from.
+  ///
+  /// Julia mode sends the box as typed (with a reserved port name such as `in`
+  /// rewritten). S mode runs the script through Speakeasy's D4M vocabulary,
+  /// which knows the node's data port names and its out name: it throws a
+  /// ParseError/ScriptError naming the problem, and otherwise yields Julia.
+  Future<({String script, String outputSymbol})> _program() async {
+    final text = _scriptCtrl.text.trim();
+    final outName =
+        _outSymCtrl.text.trim().isEmpty ? 'out' : _outSymCtrl.text.trim();
+    if (!_isS) {
+      return (
+        script: _transformScriptForReservedWords(text),
+        outputSymbol: outName,
+      );
+    }
+    final session = sp.D4mSession(
+      inputs: [
+        for (final p in _ports)
+          if (!p.isScript) p.name,
+      ],
+      output: outName,
+    );
+    final app = sp.BaseHostObject('app', 'DoubleNaught');
+    final stack = sp.BaseHostObject('stack', 'D4M');
+    app.add(stack);
+    stack.add(sp.BaseHostObject('card', 'script'));
+    final rt = sp.Runtime(app, commands: sp.d4mCommands())
+      ..io = _SessionIo(session);
+    await rt.run(text);
+    return (script: session.script, outputSymbol: session.outputSymbol);
   }
 
   /// Execute button's `onPressed` while [NodeStatus.working] — the button
@@ -611,7 +666,7 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
     final shape = _lastExec != null
         ? ' · ${_lastExec!.numRows}×${_lastExec!.numCols}'
         : '';
-    return '$lines line${lines == 1 ? '' : 's'}$shape';
+    return '${_isS ? 'S · ' : ''}$lines line${lines == 1 ? '' : 's'}$shape';
   }
 
   // ---------------------------------------------------------------------------
@@ -660,6 +715,8 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
         // same gesture arena, and a single tap on the icon can be held for
         // the double-tap timeout before resolving. Keeping them disjoint
         // means each area resolves its own gesture with no competition.
+        _languageToggle(theme),
+        const SizedBox(height: 6),
         Stack(
           children: [
             GestureDetector(
@@ -672,10 +729,13 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
                 scrollPhysics: const ClampingScrollPhysics(),
                 style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
                 decoration: InputDecoration(
-                  labelText: 'Julia D4M Script',
-                  hintText: _ports.isNotEmpty
-                      ? 'out = ${_julliaVarNameFor(_ports[0].name)} + B\nout = out[sw"chunk:", :]'
-                      : 'out = _in + B',
+                  labelText: _isS ? 'Speakeasy Script' : 'Julia D4M Script',
+                  hintText: _isS
+                      ? 'add ${_ports.isNotEmpty ? _ports[0].name : 'A'} and B into C\n'
+                          'put column "x" of C into out'
+                      : (_ports.isNotEmpty
+                          ? 'out = ${_julliaVarNameFor(_ports[0].name)} + B\nout = out[sw"chunk:", :]'
+                          : 'out = _in + B'),
                   isDense: true,
                   border: const OutlineInputBorder(),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
@@ -702,6 +762,17 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
             ),
           ],
         ),
+        if (_isS && _compiledJulia != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            _compiledJulia!,
+            key: const ValueKey('d4m-compiled-julia'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontFamily: 'monospace',
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
         const SizedBox(height: 6),
 
         // --- Output symbol ---
@@ -784,6 +855,33 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
   // ---------------------------------------------------------------------------
   // Sub-builders
   // ---------------------------------------------------------------------------
+
+  /// Julia (native D4M.jl) or S. Switching never rewrites the script: the same
+  /// text box and Focus Panel editor hold either, and what the box means is
+  /// decided only when Execute compiles it.
+  Widget _languageToggle(ThemeData theme) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: SegmentedButton<String>(
+        key: const ValueKey('d4m-language'),
+        showSelectedIcon: false,
+        style: const ButtonStyle(
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        segments: const [
+          ButtonSegment(value: kLangJulia, label: Text('Julia')),
+          ButtonSegment(value: kLangSpeakeasy, label: Text('S')),
+        ],
+        selected: {_language},
+        onSelectionChanged: (sel) {
+          setState(() => _language = sel.first);
+          _saveParams();
+          _republishEditor();
+        },
+      ),
+    );
+  }
 
   Widget _portManagementSection(ThemeData theme) {
     return Column(
@@ -921,4 +1019,14 @@ class _D4mNodeState extends BaseNodeState<D4mNode>
       ),
     );
   }
+}
+
+/// The host side of S for this node: every command S's D4M vocabulary raises is
+/// handed to the [sp.D4mSession], which checks the names and writes the Julia.
+class _SessionIo extends sp.Io {
+  _SessionIo(this.session);
+  final sp.D4mSession session;
+
+  @override
+  Future<String> operate(Map<String, Object?> op) => session.operate(op);
 }

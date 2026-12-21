@@ -7,7 +7,9 @@ table: ``json_line`` and ``symbol_name``. What goes into each line is chosen by
 
 ``chatml`` (default)
     Code and docstrings. Reads ``raw_code`` and ``better_docstring`` and produces
-    a three-message ChatML example. Rows missing either are dropped.
+    a three-message ChatML example. Rows missing either are dropped. When the input
+    has no ``better_docstring`` column at all (no LLM has run), the source's own
+    ``docstring`` is used instead.
 
 ``prompt_completion``
     The classic fine-tuning pair. Reads ``prompt`` / ``input`` / ``source`` and
@@ -56,9 +58,9 @@ INPUT_COLUMNS: tuple[str, ...] = (
 OUTPUT_COLUMNS: tuple[str, ...] = ("json_line", "symbol_name")
 
 SYSTEM_PROMPT = (
-    "You are an expert Julia documentation assistant. Given Julia source code, "
-    "write comprehensive, idiomatic Documenter.jl docstrings including parameter "
-    "descriptions and jldoctest blocks."
+    "You are an expert Julia documentation assistant. Given a Julia definition, "
+    "write its docstring: an indented signature line, then a concise technical "
+    "description. Reply with the docstring text only, without quotes or code."
 )
 
 USER_TEMPLATE = (
@@ -66,9 +68,8 @@ USER_TEMPLATE = (
     "```julia\n{code}\n```"
 )
 
-#: Docstring first, then the code it documents — the shape the fine-tune is being
-#: taught to produce.
-ASSISTANT_TEMPLATE = "{doc}\n\n{code}"
+#: The docstring alone: the patcher already has the code, and adds the quotes.
+ASSISTANT_TEMPLATE = "{doc}"
 
 #: The prompt AA2JSONL's "instruction-completion" format synthesised, kept so the
 #: deprecated route's output is unchanged.
@@ -179,6 +180,22 @@ class JsonlFormatResult:
         return "".join(f"{line}\n" for line in lines)
 
 
+def unquote_docstring(text: str) -> str:
+    """[text] without a surrounding triple-quote pair, if it has one.
+
+    Leading spaces are kept: the indented signature line is part of the docstring.
+    """
+    body = text.strip()
+    for opening in ('\"\"\"', 'raw\"\"\"'):
+        if (
+            body.startswith(opening)
+            and body.endswith('\"\"\"')
+            and len(body) >= len(opening) + 3
+        ):
+            return body[len(opening) : -3].strip("\r\n").rstrip()
+    return text.strip("\r\n").rstrip()
+
+
 def chatml_example(raw_code: str, better_docstring: str) -> dict[str, Any]:
     """The ChatML object for one definition."""
     return {
@@ -269,7 +286,12 @@ class JsonlFormatterNode:
 
     def _chatml_object(self, record: dict[str, Any]) -> tuple[Optional[Any], str]:
         """`(object, skip_reason)` — skip_reason is `""` when the row is usable."""
-        doc = _pick(record, ("better_docstring", "betterdocstring"))
+        doc_names = ("better_docstring", "betterdocstring")
+        # Fall back only when the column is absent. A present-but-empty cell is a
+        # row the teacher has not covered, and is still dropped.
+        if not any(str(k).replace("-", "_").lower() in doc_names for k in record):
+            doc_names = ("docstring",)
+        doc = unquote_docstring(_pick(record, doc_names))
         code = _pick(record, ("raw_code", "rawcode", "code", "source"))
         if not doc.strip():
             return None, "no_doc"
@@ -353,10 +375,13 @@ class JsonlFormatterNode:
         present = {name.replace("-", "_").lower() for name in table.column_names}
         if self.mode == MODE_CHATML:
             missing = [name for name in CHATML_COLUMNS if name not in present]
+            if "docstring" in present and "better_docstring" in missing:
+                missing.remove("better_docstring")
             if missing:
                 raise JsonlFormatError(
                     f"chatml mode is missing the {missing} column(s); it reads "
-                    f"{list(CHATML_COLUMNS)} from the documented index"
+                    f"{list(CHATML_COLUMNS)} (or 'docstring') from a code index - connect "
+                    "Function Extraction upstream"
                 )
         elif self.mode in (MODE_PROMPT_COMPLETION, MODE_INSTRUCTION_COMPLETION, MODE_CONTINUATION):
             if not any(name in present for name in COMPLETION_COLUMNS):

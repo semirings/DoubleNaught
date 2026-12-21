@@ -1,8 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
 
-import '../config/env.dart';
 import 'package:aa_preview_table/aa_preview_table.dart';
+
+import 'file_store.dart';
 
 /// Shared load/save for an associative array persisted as a single JSON file —
 /// the one implementation behind every AA-at-rest catalog (models, inventory,
@@ -15,28 +15,38 @@ import 'package:aa_preview_table/aa_preview_table.dart';
 /// DoubleTouch backend, so every party round-trips the identical JSON.
 ///
 /// Files resolve under the repo `storage/` tree by default, overridable per run
-/// with `--dart-define=DN_STORAGE_DIR=/path` (run.sh DV passes it). Uses
-/// `dart:io`, so this is desktop/mobile only.
+/// with `--dart-define=DN_STORAGE_DIR=/path` (run.sh DV passes it). Reads and
+/// writes go through a [FileStore]: the disk on macOS, the backend's `/store`
+/// endpoint in a browser.
 class AaFile {
-  static String get _storageDir => getEnvVar(
-    'DN_STORAGE_DIR',
-    defaultValue: '/Users/gcr/populi.Wk/DoubleNaught/storage',
-  );
-
   /// Filename within the storage directory (e.g. `models_aa.json`).
   final String fileName;
 
   /// Full path override, for tests or a deliberate location. When null the file
-  /// resolves to `<storageDir>/<fileName>`.
+  /// resolves to `<storageDir>/<fileName>`. Disk only: on web the backend decides
+  /// where the file lives, so this is ignored.
   final String? overridePath;
 
-  File? _cached;
+  late final FileStore _store;
 
-  AaFile(this.fileName, {this.overridePath});
+  /// The file's path *within* [_store].
+  late final String _path;
 
-  /// The backing file, resolved once and cached.
-  Future<File> resolveFile() async =>
-      _cached ??= File(overridePath ?? '$_storageDir/$fileName');
+  /// [store] replaces the platform default (tests).
+  AaFile(this.fileName, {this.overridePath, FileStore? store}) {
+    final override = overridePath;
+    if (store != null) {
+      _store = store;
+      _path = fileName;
+    } else if (override != null) {
+      final slash = override.lastIndexOf('/');
+      _store = createFileStore(root: slash < 0 ? '.' : override.substring(0, slash));
+      _path = override.substring(slash + 1);
+    } else {
+      _store = createFileStore();
+      _path = fileName;
+    }
+  }
 
   /// Read the file as an associative array. Absent, empty, or non-AA files yield
   /// an empty [AaPayload] rather than throwing.
@@ -62,22 +72,19 @@ class AaFile {
   /// callers that must also tolerate a non-AA legacy shape (e.g. inventory's old
   /// plain-array file) before deciding how to parse.
   Future<Object?> loadRaw() async {
-    final file = await resolveFile();
-    if (!await file.exists()) return null;
-    final raw = (await file.readAsString()).trim();
+    final text = await _store.read(_path);
+    if (text == null) return null;
+    final raw = text.trim();
     if (raw.isEmpty) return null;
     return jsonDecode(raw);
   }
 
   /// Persist [aa] in canonical `{rows, cols, vals}` form, pretty printed,
   /// creating the directory if needed.
-  Future<void> save(AaPayload aa) async {
-    final file = await resolveFile();
-    if (!await file.parent.exists()) await file.parent.create(recursive: true);
-    await file.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(aa.toJson()),
-    );
-  }
+  Future<void> save(AaPayload aa) => _store.write(
+    _path,
+    const JsonEncoder.withIndent('  ').convert(aa.toJson()),
+  );
 
   /// Group an AA's triples by row into `{row: {col: val}}`. The returned map is
   /// a `LinkedHashMap`, so iterating it yields rows in first-appearance order.

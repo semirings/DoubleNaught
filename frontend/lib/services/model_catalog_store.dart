@@ -35,8 +35,8 @@ class ModelEntry {
 /// Loading, slicing, updating and saving all go through the Dart AA class, so the
 /// on-disk contract is identical to what flows between nodes.
 ///
-/// Mirrors the `DN_STORAGE_DIR` convention (repo `storage/`, `dart:io` — so this
-/// is desktop/mobile only).
+/// Mirrors the `DN_STORAGE_DIR` convention (repo `storage/`); reads and writes go
+/// through [AaFile], so it works on desktop and, via the backend, on web.
 class ModelCatalogStore {
   /// Row-key prefix that marks a catalog model row in the AA.
   static const String rowPrefix = 'model:';

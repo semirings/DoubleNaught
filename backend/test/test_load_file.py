@@ -516,3 +516,62 @@ def test_a_subdirectorys_metadata_jsonl_does_not_trigger_the_collected_special_c
 
     assert "path" not in aa.cols
     assert len(data["rows"]) == 1
+
+
+def _write_aa(path, doc):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    pq.write_table(
+        pa.table({"rowKey": ["r1"], "colKey": ["better_docstring"], "val": [doc]}), path
+    )
+
+
+def test_a_folder_of_parquet_aas_merges_with_the_file_uri_as_namespace(tmp_path):
+    from double_touch.load_file import load_file
+
+    _write_aa(tmp_path / "a.parquet", "from a")
+    _write_aa(tmp_path / "b.parquet", "from b")
+    (tmp_path / "notes.md").write_text("skipped")
+
+    aa, _ = load_file(tmp_path.as_uri())
+
+    assert dict(zip(aa.rows, aa.vals)) == {
+        f"{(tmp_path / 'a.parquet').as_uri()}#r1": "from a",
+        f"{(tmp_path / 'b.parquet').as_uri()}#r1": "from b",
+    }
+
+
+def test_a_codebase_with_a_stray_parquet_is_still_listed_per_file(tmp_path):
+    from double_touch.load_file import load_file
+
+    _write_aa(tmp_path / "fixture.parquet", "x")
+    (tmp_path / "code.jl").write_text("f(x) = x")
+
+    aa, _ = load_file(str(tmp_path))
+
+    assert "file_path" in aa.cols
+
+
+def test_the_merged_aa_is_built_off_the_worker_threads(tmp_path, monkeypatch):
+    """Julia deadlocks when called from a threadpool worker."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from double_touch import app as app_module
+
+    _write_aa(tmp_path / "a.parquet", "from a")
+    threads = []
+
+    def fake_build(rows, cols, vals):
+        threads.append(threading.current_thread().name)
+        return app_module.AssocArray(rows=rows, cols=cols, vals=vals)
+
+    monkeypatch.setattr(app_module, "build_assoc", fake_build)
+    response = TestClient(app_module.app).post(
+        "/load", json={"file_path": str(tmp_path), "schema_mode": "auto"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(threads) == 1 and "worker" not in threads[0].lower()

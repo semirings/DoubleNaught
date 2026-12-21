@@ -77,9 +77,18 @@ def test_the_chatml_object_has_the_specified_three_messages():
     # The code is fenced as julia.
     assert "```julia\nfunction add_one(x)\n    x + 1\nend\n```" in user
 
-    # Assistant: the docstring, a blank line, then the code.
+    # Assistant: the docstring alone, without the code.
     assistant = example["messages"][2]["content"]
-    assert assistant == "Adds one to `x`.\n\nReturns `x + 1`.\n\nfunction add_one(x)\n    x + 1\nend"
+    assert assistant == "Adds one to `x`.\n\nReturns `x + 1`."
+
+
+def test_surrounding_triple_quotes_are_stripped_but_the_signature_indent_stays():
+    quoted = '\"\"\"\n    add_one(x)\n\nAdds one.\n\"\"\"'
+    row = dict(ONE_ROW[0], better_docstring=quoted)
+    result = JsonlFormatterNode().format_table(index_table([row]))
+    example = json.loads(result.table.column("json_line")[0].as_py())
+
+    assert example["messages"][2]["content"] == "    add_one(x)\n\nAdds one."
 
 
 def test_every_line_is_exactly_one_line():

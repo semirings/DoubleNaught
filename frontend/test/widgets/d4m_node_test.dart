@@ -955,4 +955,146 @@ void main() {
       expect(find.byType(PromptCanvasEditor), findsOneWidget);
     });
   });
+  group('Speakeasy (S) as the script language', () {
+    const sNode = {
+      'portNames': 'A,B',
+      'scriptPortIdx': '-1',
+      'language': 'speakeasy',
+      'outputSymbol': 'out',
+    };
+
+    ({D4mApi api, List<Map<String, dynamic>> execBodies}) recordingApi() {
+      final execBodies = <Map<String, dynamic>>[];
+      final api = D4mApi(
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/ingest')) {
+            return _jsonResponse({'handleId': 'h-in', 'nnz': 1});
+          }
+          if (request.url.path.endsWith('/exec')) {
+            execBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+            return _jsonResponse(
+                {'handleId': 'h-out', 'numRows': 1, 'numCols': 1, 'nnz': 1});
+          }
+          return _jsonResponse({
+            'handleId': 'h-out',
+            'page': 0,
+            'pageSize': 10000,
+            'totalNnz': 1,
+            'aa': _aa.toJson(),
+          });
+        }),
+      );
+      return (api: api, execBodies: execBodies);
+    }
+
+    testWidgets('the toggle switches the box between Julia and S and is saved',
+        (tester) async {
+      final saved = <Map<String, String>>[];
+      await tester.pumpWidget(_Harness(
+        api: _successApi(),
+        emitted: [],
+        onParams: saved.add,
+      ));
+      expect(find.widgetWithText(TextField, 'Julia D4M Script'), findsOneWidget);
+
+      await tester.tap(find.descendant(
+          of: find.byKey(const ValueKey('d4m-language')),
+          matching: find.text('S')));
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(TextField, 'Speakeasy Script'), findsOneWidget);
+      expect(saved.last['language'], 'speakeasy');
+    });
+
+    testWidgets('a node with no language param is Julia', (tester) async {
+      await tester.pumpWidget(_Harness(api: _successApi(), emitted: []));
+      expect(find.widgetWithText(TextField, 'Julia D4M Script'), findsOneWidget);
+    });
+
+    testWidgets('S is compiled to Julia before it is sent', (tester) async {
+      final ports = <int, InputPort>{};
+      final rec = recordingApi();
+      final emitted = <AaPayload>[];
+      await tester.pumpWidget(_Harness(
+        api: rec.api,
+        emitted: emitted,
+        onPorts: ports.addAll,
+        initialParams: {
+          ...sNode,
+          'script': 'add A and B into C\nput column "x" of C into out',
+        },
+      ));
+      await _feedPort(tester, ports, 0, _aa);
+      await _feedPort(tester, ports, 1, _aa);
+
+      expect(rec.execBodies, hasLength(1));
+      expect(rec.execBodies.single['script'], 'C = A + B\nout = C[:, "x,"]');
+      // The node shows what S compiled to.
+      expect(find.byKey(const ValueKey('d4m-compiled-julia')), findsOneWidget);
+      expect(find.textContaining('C = A + B'), findsOneWidget);
+      expect(rec.execBodies.single['outputSymbol'], 'out');
+      expect((rec.execBodies.single['inputs'] as Map).keys, ['A', 'B']);
+      expect(emitted, hasLength(1));
+    });
+
+    testWidgets('a mistake in S is reported without calling the backend',
+        (tester) async {
+      final ports = <int, InputPort>{};
+      final rec = recordingApi();
+      final emitted = <AaPayload>[];
+      await tester.pumpWidget(_Harness(
+        api: rec.api,
+        emitted: emitted,
+        onPorts: ports.addAll,
+        initialParams: {...sNode, 'script': 'add A and Z into out'},
+      ));
+      await _feedPort(tester, ports, 0, _aa);
+      await _feedPort(tester, ports, 1, _aa);
+
+      expect(rec.execBodies, isEmpty);
+      expect(emitted, isEmpty);
+      expect(find.textContaining('there is no array "Z"'), findsOneWidget);
+    });
+
+    testWidgets('the out name is the script\'s result', (tester) async {
+      final ports = <int, InputPort>{};
+      final rec = recordingApi();
+      await tester.pumpWidget(_Harness(
+        api: rec.api,
+        emitted: [],
+        onPorts: ports.addAll,
+        initialParams: {
+          ...sNode,
+          'outputSymbol': 'E1',
+          'script': 'multiply the transpose of A and A into E\n'
+              'put column "x" of A into V\n'
+              'multiply E and V into E1',
+        },
+      ));
+      await _feedPort(tester, ports, 0, _aa);
+      await _feedPort(tester, ports, 1, _aa);
+
+      expect(rec.execBodies.single['script'],
+          'E = sqin(A)\nV = A[:, "x,"]\nE1 = E * V');
+      expect(rec.execBodies.single['outputSymbol'], 'E1');
+    });
+
+    testWidgets('the default port "in" works in S, as _in', (tester) async {
+      final ports = <int, InputPort>{};
+      final rec = recordingApi();
+      await tester.pumpWidget(_Harness(
+        api: rec.api,
+        emitted: [],
+        onPorts: ports.addAll,
+        initialParams: {
+          'language': 'speakeasy',
+          'script': 'lift in into out',
+        },
+      ));
+      await _feedPort(tester, ports, 0, _aa);
+
+      expect(rec.execBodies.single['script'], 'out = @lift(_in)');
+      expect((rec.execBodies.single['inputs'] as Map).keys, ['_in']);
+    });
+  });
 }

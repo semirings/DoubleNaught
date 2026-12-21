@@ -30,6 +30,9 @@ for each node N in the graph:
 - Nodes with zero required input ports at all (Load File, and any future
   node that only generates data rather than transforming it) are trivially
   always roots.
+- A root-capable node may also carry an *optional* `trigger` input (§8). It
+  is optional on purpose: wiring or not wiring it never changes whether the
+  node is a root.
 - Canvas X/Y position is NEVER used to determine root status or execution
   order — only the wiring graph matters. (Position is purely a
   human-readability convention, not a mechanism.)
@@ -53,6 +56,8 @@ point in execution:
   parallel. Use a deterministic tie-break (e.g. top-to-bottom canvas Y, or
   graph-creation order) so the same graph always executes in the same
   order.
+- Which roots run at all, and from where, is decided by the entry-point rules
+  in §8 (Start nodes); the tie-break above only orders the roots that do run.
 - Parallel execution was explicitly deferred as a v2+ consideration — it
   adds real UX complexity (simultaneous running-states, interleaved
   errors/logs) that should be earned once the sequential model is proven,
@@ -129,7 +134,98 @@ specific to individual nodes, not global rules:
 
 ---
 
-## 8. Source of Truth
+## 8. Entry Points — Start, `trigger`, and Go
+
+**Status: decided (hybrid); not yet implemented.** Today the Go button
+resolves the topological order and checks for cycles but does not run
+anything, and nodes start themselves when their own inputs arrive. This
+section is the target; §8.7 lists what is still open.
+
+### 8.1 Two meanings of "start"
+
+Earlier drafts used one idea, "trigger", for two different things:
+
+1. **Data is ready.** A wire carrying data already means this. A node with a
+   required data input fires (§5) when that data arrives. It needs no trigger
+   port.
+2. **Go ahead.** A node with *no required data input* (Load File, Load Model,
+   Inventory, anything that only generates data) has nothing upstream to wait
+   for. It needs something to say "begin". This is control flow, not data.
+
+Only the second needs a `trigger` port.
+
+### 8.2 The `trigger` input port
+
+- It exists **only on root-capable nodes** (nodes with no required data
+  input). It is not added to every node.
+- It is **optional** (§1): it never makes a node a non-root.
+- Its payload is ignored except for an optional `runId` (§8.3). Arrival
+  counts as the user's explicit Execute for that node, exactly as if the
+  button had been pressed (§5).
+- A root-capable node with its `trigger` unwired still works: it keeps its
+  own Execute button, and Go still reaches it when no Start exists (§8.4).
+
+### 8.3 The Start node
+
+- Start has no inputs and one output, `trigger`, which may be wired to any
+  number of roots.
+- Pressing Start's Go emits the trigger AA (row `trigger`; columns `signal`,
+  `timestamp`, and `runId`, a fresh id per press). Roots wired to one Start
+  are fired one at a time in the §3 tie-break order, not in parallel.
+- A workflow may contain **several Start nodes**. Each is a named entry point
+  ("Train", "Infer", …), with an editable name, and runs only what lies
+  downstream of it.
+
+### 8.4 What Go does
+
+| Canvas has | Go runs |
+|---|---|
+| Exactly one Start | the nodes downstream of that Start |
+| Several Starts | only the Start whose own Go was pressed; the toolbar Go asks which one |
+| No Start | every root, in the §3 order (the v1 behaviour) |
+
+- **When a Start exists, roots not wired to any Start do not run**, and each
+  is marked "not connected to a Start" so that it is never silently skipped
+  (see §6 for the port-state convention).
+- Scope is the downstream closure from the Start(s) pressed. Nodes outside it
+  are left exactly as they were.
+- Order inside the scope is the §2 topological order. Cycles are refused
+  before anything runs (§4).
+
+### 8.5 Gated nodes during a run
+
+A run does **not** release a gated node (Wait checked) that has a cost or
+side effect (§5, hard rule). The run proceeds up to that node, marks it
+"waiting for Execute", and continues with the branches that do not depend on
+it. Pressing Start or Go is not an explicit trigger for a billed step.
+
+### 8.6 What each node must provide
+
+Go and Start can only start nodes that offer one entry point. Every node
+implements, once, the same contract:
+
+```
+Future<RunResult> run(RunContext ctx)   // RunResult: success | error | waiting
+```
+
+- Reactive firing (§5) is expressed through the same `run()`; a node's own
+  button, an arriving wire and Go all call it.
+- `RunContext` carries the `runId` when there is one; nodes may stamp it on
+  their output so a result can be traced to the run that made it.
+- Until every node has it, Go keeps the current behaviour (resolve and report
+  the order) and must not claim work it did not do.
+
+### 8.7 Open questions
+
+- Whether a confirmed "run through" should be offered for gated costly nodes
+  (§8.5), and what the confirmation looks like.
+- Whether `runId` is carried through every output or only stamped by sinks
+  (Save File, Preview).
+- Re-running part of a workflow: from a chosen node, or only from a Start.
+
+---
+
+## 9. Source of Truth
 
 As with the Global UX Contract, the authoritative detail for any given
 node's specific ports, fields, and states is that node's

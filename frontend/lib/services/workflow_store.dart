@@ -1,10 +1,9 @@
 import 'dart:convert';
-import 'dart:io';
 
-import '../config/env.dart';
 import 'package:aa_preview_table/aa_preview_table.dart';
 import '../models/workflow.dart';
 import 'aa_file.dart';
+import 'file_store.dart';
 
 /// Lightweight listing entry for a saved workflow (for the Workflows dropdown).
 class WorkflowMeta {
@@ -41,28 +40,30 @@ class WorkflowMeta {
 /// Reads also accept the legacy `{id,name,version,nodes,edges}` graph JSON, so
 /// pre-existing files load and are rewritten as AA on the next save.
 ///
-/// TODO: swap for backend API — becomes a workflows CRUD endpoint. Method
-/// signatures are meant to survive that swap; only the bodies change. dart:io
-/// makes this unavailable on Flutter web.
+/// Reads and writes go through a [FileStore]: the disk on macOS, the backend's
+/// `/store` endpoint in a browser. The method signatures are the same either way.
 class WorkflowStore {
-  static String get _storageDir => getEnvVar(
-    'DN_STORAGE_DIR',
-    defaultValue: '/Users/gcr/populi.Wk/DoubleNaught/storage',
-  );
-
   static const _metaRow = 'workflow';
   static const _nodePrefix = 'node:';
   static const _edgePrefix = 'edge:';
   static const _paramPrefix = 'param:';
 
-  /// Deliberate override (tests); when null the store uses [_storageDir].
+  /// Deliberate override (tests); when null the store uses [defaultStorageDir].
+  /// Disk only: on web the backend decides where the files live.
   final String? overrideDir;
 
-  WorkflowStore({this.overrideDir});
+  final FileStore _store;
 
-  String get dirPath => '${overrideDir ?? _storageDir}/workflows';
+  /// [store] replaces the platform default (tests).
+  WorkflowStore({this.overrideDir, FileStore? store})
+    : _store = store ?? createFileStore(root: overrideDir);
 
-  File _fileFor(String slug) => File('$dirPath/$slug.json');
+  static const _dir = 'workflows';
+
+  /// Where the workflow files live on disk (for tests and status messages).
+  String get dirPath => '${overrideDir ?? defaultStorageDir}/$_dir';
+
+  String _pathFor(String slug) => '$_dir/$slug.json';
 
   /// Derive a filesystem-safe stem from a display name: lowercase, runs of
   /// non-alphanumerics collapsed to single hyphens, no leading/trailing hyphen.
@@ -83,29 +84,19 @@ class WorkflowStore {
     return s.isEmpty ? 'workflow' : s;
   }
 
-  Future<Directory> _ensureDir() async {
-    final d = Directory(dirPath);
-    if (!await d.exists()) await d.create(recursive: true);
-    return d;
-  }
-
   /// Whether a workflow with [slug] already exists (uniqueness check).
-  Future<bool> exists(String slug) => _fileFor(slug).exists();
+  Future<bool> exists(String slug) => _store.exists(_pathFor(slug));
 
   /// All saved workflows, sorted by display name (case-insensitive).
   Future<List<WorkflowMeta>> list() async {
-    final d = Directory(dirPath);
-    if (!await d.exists()) return const [];
     final metas = <WorkflowMeta>[];
-    await for (final e in d.list()) {
-      if (e is! File || !e.path.endsWith('.json')) continue;
+    for (final file in await _store.list(_dir)) {
+      if (!file.endsWith('.json')) continue;
       try {
-        final file = e.uri.pathSegments.last;
-        final stem = file.endsWith('.json')
-            ? file.substring(0, file.length - '.json'.length)
-            : file;
-        final decoded = jsonDecode(await e.readAsString());
-        metas.add(_metaFromDecoded(decoded, stem));
+        final stem = file.substring(0, file.length - '.json'.length);
+        final text = await _store.read('$_dir/$file');
+        if (text == null) continue;
+        metas.add(_metaFromDecoded(jsonDecode(text), stem));
       } catch (_) {
         // Skip a corrupt/partial file rather than fail the whole listing.
       }
@@ -116,10 +107,8 @@ class WorkflowStore {
 
   /// Load a workflow graph by [slug], or null if absent/empty.
   Future<Workflow?> read(String slug) async {
-    final f = _fileFor(slug);
-    if (!await f.exists()) return null;
-    final txt = await f.readAsString();
-    if (txt.trim().isEmpty) return null;
+    final txt = await _store.read(_pathFor(slug));
+    if (txt == null || txt.trim().isEmpty) return null;
     final decoded = jsonDecode(txt);
     // AA form (rcvs {rows,cols,vals}).
     if (decoded is Map<String, dynamic> && decoded['cols'] is List) {
@@ -135,20 +124,15 @@ class WorkflowStore {
   /// Persist [workflow] under [slug] with the display [name] (create/overwrite)
   /// as an rcvs.json-conformant AA.
   Future<void> write(String slug, String name, Workflow workflow) async {
-    await _ensureDir();
     final aa = _toAa(slug, name, workflow);
-    await _fileFor(
-      slug,
-    ).writeAsString(const JsonEncoder.withIndent('  ').convert(aa.toJson()));
+    await _store.write(
+      _pathFor(slug),
+      const JsonEncoder.withIndent('  ').convert(aa.toJson()),
+    );
   }
 
   /// Delete the workflow under [slug]; true if a file was removed.
-  Future<bool> delete(String slug) async {
-    final f = _fileFor(slug);
-    if (!await f.exists()) return false;
-    await f.delete();
-    return true;
-  }
+  Future<bool> delete(String slug) => _store.delete(_pathFor(slug));
 
   // --- AA <-> Workflow codec -------------------------------------------------
 

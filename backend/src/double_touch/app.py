@@ -148,7 +148,7 @@ from .models import (
 )
 from .review import ReviewStore
 from .sessions import PromptRecord, Session, SessionStore
-from .d4m_ops import eval_expression, eval_script, warm as _warm_julia
+from .d4m_ops import build_assoc, eval_expression, eval_script, warm as _warm_julia
 from .ontology_guardrail_node import validate_aa as _validate_ontology_aa
 from . import d4m_handles
 from .save_file import delete_output, execute_save
@@ -177,6 +177,9 @@ from .llm_better_doc import (
     merge_better_docstrings,
 )
 from .workflows_router import router as workflows_router
+from .store_router import router as store_router
+from .model_cache import router as model_cache_router
+from .web_app import mount_web
 
 DEFAULT_WIDTH = 1024
 DEFAULT_HEIGHT = 1024
@@ -285,6 +288,12 @@ app.add_middleware(
 
 # Workflow CRUD lives in its own router module.
 app.include_router(workflows_router)
+
+# Confined JSON file store: how the web build reads/writes storage/ (see store_router).
+app.include_router(store_router)
+
+# Load Model cache: resolve / check / forget (see model_cache.py).
+app.include_router(model_cache_router)
 
 store = SessionStore()
 engine: InferenceEngine = StubInferenceEngine()
@@ -1250,6 +1259,11 @@ async def load_file_endpoint(request: LoadFileRequest) -> LoadFileResponse:
             request.file_path,
             request.schema_mode,
         )
+        if data and data.get("merged_parquet"):
+            # Deliberately not in the threadpool: Julia is only safe to call
+            # from the thread that initialised it (see /d4m/eval).
+            aa = build_assoc(aa.rows, aa.cols, aa.vals)
+            data = {"rowKey": aa.rows, "colKey": aa.cols, "val": aa.vals}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except (ValueError, KeyError) as exc:
@@ -1928,3 +1942,6 @@ async def segforge_delete_session(session_id: str) -> dict:
     )
 
 
+# Serve the Flutter web build at "/". This MUST stay the last statement in the file:
+# a mount at "/" matches every path, so any route registered after it is shadowed.
+mount_web(app)

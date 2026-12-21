@@ -18,6 +18,7 @@ import 'base_node.dart'
 import 'double_naught_node_wrapper.dart';
 import 'input_connector.dart';
 import 'output_connector.dart';
+import 'node_docs.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // NodeStatus
@@ -473,6 +474,7 @@ abstract class BaseNodeState<T extends BaseNodeWidget> extends State<T> {
   Widget build(BuildContext context) => DoubleNaughtNodeWrapper(
         title: nodeTitle,
         icon: nodeIcon,
+        docAsset: NodeDocs.assetFor(widget.node.type),
         width: nodeWidth,
         // Every node's border follows its own status automatically — see
         // `UX_UI/GLOBAL_UX_CONTRACT.md` §1. Subclasses never set this

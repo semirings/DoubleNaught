@@ -122,3 +122,24 @@ CLAUDE.md       instructions for Claude Code sessions
 - `doc/DECISIONS.md`: dated decisions and their status
 - `frontend/DESIGN.md`: the visual design tokens
 - `frontend/UX_UI/GLOBAL_UX_CONTRACT.md`: the node behavior contract
+
+## Web build (in progress)
+
+DN's backend can also serve a web build of the app, so a browser (an iPad over a VPN, say) can use it. The macOS app is unchanged.
+
+```sh
+cd frontend
+flutter build web --dart-define=DN_SAME_ORIGIN=true --no-web-resources-cdn
+```
+
+The backend serves `frontend/build/web` at `/` (override with `DN_WEB_DIR`); a rebuild is picked up without restarting it. `DN_SAME_ORIGIN=true` makes the page talk to the address it was loaded from, so the same build works from any device that can reach the backend.
+
+Which addresses the backend listens on is `DOUBLE_TOUCH_HOST`, a comma-separated list. The default is `127.0.0.1` only. To add a VPN address while keeping the Mac app on loopback:
+
+```sh
+DOUBLE_TOUCH_HOST=127.0.0.1,<vpn-address> ./run.sh BE
+```
+
+Prefer that to `0.0.0.0`, which also exposes the backend to the local network. **The backend has no login and some endpoints run code**, so only ever expose it on a private network that your own devices alone can reach.
+
+State: the backend side and the storage layer (`FileStore`, `/store`) are done and tested; whether the whole app compiles for web has not been checked, and the Seg Forge launcher, the key vault and file upload still need web handling.

@@ -20,6 +20,12 @@ dependencies:
   aa_preview_table:
     path: ../../DoubleForgeCommons/aa_preview_table
 
+  # Speakeasy (S): the HyperTalk-style scripting language. The D4M node can be
+  # written in S instead of Julia; S compiles to the same Julia the node sends
+  # to /d4m/exec. Only the D4M vocabulary is loaded here (d4mCommands()).
+  speakeasy:
+    path: ../../Speakeasy
+
   cupertino_icons: ^1.0.8
 
   # Native/web file open dialog; XFile.openRead() gives a byte stream.
@@ -74,6 +80,7 @@ flutter:
     - .env
     - assets/png/
     - assets/svg/
+    - docs/nodes/
 
 flutter_launcher_icons:
   image_path: "img/app.png" # Standard master fallback image

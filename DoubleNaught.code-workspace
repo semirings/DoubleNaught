@@ -44,6 +44,12 @@
 		},
 		{
 			"path": "../Whetstone"
+		},
+		{
+			"path": "../ForgeTools"
+		},
+		{
+			"path": "../BlenderTools"
 		}
 	],
 	"settings": {

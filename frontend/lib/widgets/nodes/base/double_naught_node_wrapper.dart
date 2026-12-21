@@ -14,6 +14,7 @@ import 'base_node.dart'
         kBorderNormalColor,
         kBorderExecutingColor,
         kBorderErrorColor;
+import 'node_docs.dart';
 
 /// The three card-border states every node cycles through — see
 /// `UX_UI/GLOBAL_UX_CONTRACT.md` §1. [BaseNodeState.build] derives this from
@@ -60,7 +61,11 @@ class DoubleNaughtNodeWrapper extends StatelessWidget {
   /// wrapper directly without going through [BaseNodeState].
   final CardBorderState borderState;
 
+  /// Bundled Markdown doc for this node; when it exists a "?" opens it.
+  final String? docAsset;
+
   const DoubleNaughtNodeWrapper({
+    this.docAsset,
     super.key,
     required this.title,
     required this.child,
@@ -122,7 +127,7 @@ class DoubleNaughtNodeWrapper extends StatelessWidget {
                         bottom: BorderSide(color: scheme.outlineVariant),
                       ),
                     ),
-                    child: _Header(title: title, icon: icon),
+                    child: _Header(title: title, icon: icon, docAsset: docAsset),
                   ),
                   Padding(padding: kNodePadding, child: child),
                 ],
@@ -159,8 +164,9 @@ class DoubleNaughtNodeWrapper extends StatelessWidget {
 class _Header extends StatelessWidget {
   final String title;
   final IconData icon;
+  final String? docAsset;
 
-  const _Header({required this.title, required this.icon});
+  const _Header({required this.title, required this.icon, this.docAsset});
 
   @override
   Widget build(BuildContext context) {
@@ -188,6 +194,7 @@ class _Header extends StatelessWidget {
             ),
           ),
         ),
+        if (docAsset != null) NodeDocButton(title: title, asset: docAsset!),
       ],
     );
   }
